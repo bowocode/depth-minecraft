@@ -26,6 +26,7 @@ struct WorldOptions {
     const char* version_name = "1.21.1";    // human-readable version in the Version compound
     const char* level_name = "depth-minecraft";
     long seed = 0;                          // world seed (a fixed value for reproducibility)
+    int gallery_gap = 6;                    // distance between video frames in write_world_multi
 };
 
 // Write a vanilla Minecraft Java Edition world save to `out_dir` (created if

@@ -322,9 +322,33 @@ void serialize_level_dat(std::vector<uint8_t>& gz_out, const WorldOptions& opt,
     nbt::put_name(n, Tag::BYTE, "bonus_chest"); nbt::put_i8(n, 0);
     nbt::put_name(n, Tag::COMPOUND, "dimensions");
 
-    // helper to emit one dimension: {type, generator:{type, biome_source, settings}}.
+    // Overworld: a flat generator with the VOID preset (empty layers). This
+    // generates NO terrain, so unexplored chunks stay pure air — our floor +
+    // frames are the only blocks in the world. (A minecraft:noise overworld
+    // would fill surrounding chunks with plains terrain that visually clashes
+    // with the sculpture.) The flat generator has NO biome_source; its
+    // settings is a compound (FlatChunkGeneratorConfig), not a string.
+    {
+        nbt::put_name(n, Tag::COMPOUND, "minecraft:overworld");
+        nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:overworld");
+        nbt::put_name(n, Tag::COMPOUND, "generator");
+        nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:flat");
+        nbt::put_name(n, Tag::COMPOUND, "settings");
+        nbt::put_name(n, Tag::BYTE, "features"); nbt::put_i8(n, 0);
+        nbt::put_name(n, Tag::STRING, "biome"); nbt::put_string(n, "minecraft:plains");
+        nbt::put_name(n, Tag::LIST, "layers");
+        nbt::put_u8(n, Tag::END);   nbt::put_i32(n, 0);  // empty list, elem type = TAG_End
+        nbt::put_name(n, Tag::LIST, "structure_overrides");
+        nbt::put_u8(n, Tag::STRING); nbt::put_i32(n, 0);
+        nbt::put_name(n, Tag::BYTE, "lakes"); nbt::put_i8(n, 0);
+        nbt::put_u8(n, Tag::END); // end settings
+        nbt::put_u8(n, Tag::END); // end generator
+        nbt::put_u8(n, Tag::END); // end dimension
+    }
+
+    // helper to emit one noise dimension: {type, generator:{type, biome_source, settings}}.
     // The End uses a special biome_source type "minecraft:the_end" with NO preset
-    // field; overworld and the Nether use multi_noise + a preset STRING.
+    // field; the Nether uses multi_noise + a preset STRING.
     auto emit_dim = [&](const char* dim_type, const char* biome_type, const char* preset,
                         const char* settings_preset, bool has_preset) {
         nbt::put_name(n, Tag::COMPOUND, dim_type);
@@ -341,7 +365,6 @@ void serialize_level_dat(std::vector<uint8_t>& gz_out, const WorldOptions& opt,
         nbt::put_u8(n, Tag::END); // end generator
         nbt::put_u8(n, Tag::END); // end dimension
     };
-    emit_dim("minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld", "minecraft:overworld", true);
     emit_dim("minecraft:the_nether", "minecraft:multi_noise", "minecraft:nether",  "minecraft:nether",  true);
     emit_dim("minecraft:the_end",    "minecraft:the_end",    "",                   "minecraft:end",     false);
     nbt::put_u8(n, Tag::END); // end dimensions
@@ -364,7 +387,7 @@ void add_grid(ChunkSections& cs, const VoxelGrid& g, int originX, int originZ, i
     for (int x = 0; x < nx; ++x)
         for (int z = 0; z < nz; ++z)
             for (int y = 0; y < ny; ++y) {
-                uint8_t s = g.grid[(size_t)x * ny * nz + (size_t)y * nz + z];
+                uint8_t s = g.grid[(size_t)x * ny * nz + (size_t)y * g.nz + z];
                 if (s == 0) continue;
                 int wx = originX + x, wz = originZ + z, wy = baseY + y;
                 int ccx = wx >> 4, ccz = wz >> 4;
@@ -375,6 +398,21 @@ void add_grid(ChunkSections& cs, const VoxelGrid& g, int originX, int originZ, i
                 if (sec.empty()) sec.assign(4096, 0);   // air default
                 sec[cell] = (int)s;
             }
+}
+
+// Place a floor of minecraft:stone under the gallery strip.
+// bb is min/max world x/z (inclusive); floorY is the Y level the floor sits at.
+void add_floor(ChunkSections& cs, int minX, int maxX, int minZ, int maxZ, int floorY) {
+    for (int wx = minX; wx <= maxX; ++wx)
+        for (int wz = minZ; wz <= maxZ; ++wz) {
+            int ccx = wx >> 4, ccz = wz >> 4;
+            int sy = floorY >> 4;
+            int ry = floorY & 15, rz = wz & 15, rx = wx & 15;
+            int cell = ry * 256 + rz * 16 + rx;
+            auto& sec = cs[{ccx, ccz}][sy];
+            if (sec.empty()) sec.assign(4096, 0);
+            sec[cell] = da::VOXEL_FILL_IDX + 1;
+        }
 }
 
 // Serialize all collected chunks into one region file (region 0,0) and write
@@ -412,15 +450,26 @@ bool write_world_dir(const std::string& out_dir, const ChunkSections& chunkSecti
         chunkNbt[{ccx, ccz}] = std::move(nbt);
     }
 
-    // chunk-in-region coords (region 0,0 covers chunk coords 0..31).
-    std::map<std::pair<int,int>, std::vector<uint8_t>> regionChunks;
-    for (auto& kv : chunkNbt)
-        regionChunks[{kv.first.first & 31, kv.first.second & 31}] = std::move(kv.second);
+    // Group chunks by region (32x32 chunks each) and write one .mca per
+    // region. Local chunk coords within a region are (cx & 31, cz & 31).
+    // map: (regionRX, regionRZ) -> (localCX, localCZ) -> nbt
+    std::map<std::pair<int,int>, std::map<std::pair<int,int>, std::vector<uint8_t>>> byRegion;
+    for (auto& kv : chunkNbt) {
+        int cx = kv.first.first, cz = kv.first.second;
+        int rx = cx >> 5, rz = cz >> 5;            // region coords
+        int lcx = cx & 31, lcz = cz & 31;
+        byRegion[{rx, rz}][{lcx, lcz}] = std::move(kv.second);
+    }
 
     if (!make_dirs(out_dir)) return false;
     std::string region_dir = out_dir + "/region";
     if (!make_dirs(region_dir)) return false;
-    if (!write_region(region_dir + "/r.0.0.mca", regionChunks)) return false;
+    for (auto& kv : byRegion) {
+        int rx = kv.first.first, rz = kv.first.second;
+        char path[512];
+        std::snprintf(path, sizeof(path), "%s/r.%d.%d.mca", region_dir.c_str(), rx, rz);
+        if (!write_region(path, kv.second)) return false;
+    }
 
     std::vector<uint8_t> levelGz;
     serialize_level_dat(levelGz, opt, spawnX, spawnY, spawnZ);
@@ -495,10 +544,28 @@ bool write_world_multi(const std::string& out_dir,
         }
     }
     if (!any) return false;
-    // Spawn in front of the first frame (positive Z), high enough to see it.
+
+    // Build a stone floor under the frames so the player has solid ground.
+    // Span the union of all frame X/Z extents.
+    int lastFrameEndZ = firstOriginZ, maxX = firstOriginX + firstNx;
+    int minX = firstOriginX;
+    for (const auto& pg : grids)
+        if (pg.grid.nx != 0) {
+            lastFrameEndZ = std::max(lastFrameEndZ, pg.origin_z + pg.grid.nz);
+            minX = std::min(minX, pg.origin_x);
+            maxX = std::max(maxX, pg.origin_x + pg.grid.nx);
+        }
+    int floorY = firstBaseY - 1;
+    int floorMinX = minX - 2;
+    int floorMaxX = maxX + 1;
+    int floorMinZ = firstOriginZ - opt.gallery_gap;
+    int floorMaxZ = lastFrameEndZ + opt.gallery_gap;
+    add_floor(chunkSections, floorMinX, floorMaxX, floorMinZ, floorMaxZ, floorY);
+
+    // Spawn in front of the first frame (positive Z), on the floor, facing it.
     int spawnX = firstOriginX + firstNx / 2;
-    int spawnZ = firstOriginZ + firstNz / 2 + 8;
-    int spawnY = firstBaseY + firstNy + 4;
+    int spawnZ = firstOriginZ - 4;
+    int spawnY = firstBaseY;
     return write_world_dir(out_dir, chunkSections, spawnX, spawnY, spawnZ, opt);
 }
 

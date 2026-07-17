@@ -19,6 +19,7 @@
 #include <utility>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 static int cmd_info(const std::string& model){
     auto eng = da::Engine::load(model, 1);
     if (!eng){ std::fprintf(stderr, "error: load failed\n"); return 1; }
@@ -125,6 +126,37 @@ static int cmd_depth_export(const da::cli::Parsed& p, da::Engine& eng){
     da::Preprocessed pp; std::vector<uint8_t> rgb_u8;
     if (!da::preprocess_real(img, eng.config(), pp, &rgb_u8) || pp.H != H || pp.W != W){
         std::fprintf(stderr, "error: failed to capture processed image colors\n"); return 1; }
+    if (std::getenv("DM_DEBUG_RGB")) {
+        long n=(long)H*W; long sR=0,sG=0,sB=0;
+        for (long k=0;k<n;++k){ sR+=rgb_u8[3*k+0]; sG+=rgb_u8[3*k+1]; sB+=rgb_u8[3*k+2]; }
+        std::fprintf(stderr,"[DM_DEBUG] rgb_u8 %dx%d mean RGB=(%ld,%ld,%ld) first9=",W,H,sR/n,sG/n,sB/n);
+        for(int k=0;k<9;k++) std::fprintf(stderr,"%d ",rgb_u8[k]);
+        std::fprintf(stderr,"\n");
+        std::vector<uint8_t> raw((size_t)H*W*3);
+        std::copy(rgb_u8.begin(),rgb_u8.end(),raw.begin());
+        std::ofstream df("/tmp/dm_debug_rgb_u8.bin",std::ios::binary);
+        df.write((const char*)raw.data(),(std::streamsize)raw.size());
+        // conf + depth stats and per-quartile color, to find what survives.
+        if (!conf.empty()){
+            long nf=n; double cs=0,cmin=1e9,cmax=-1e9;
+            for(long k=0;k<nf;k++){cs+=conf[k]; if(conf[k]<cmin)cmin=conf[k]; if(conf[k]>cmax)cmax=conf[k];}
+            std::fprintf(stderr,"[DM_DEBUG] conf min=%.4f max=%.4f mean=%.4f\n",cmin,cmax,cs/nf);
+            // color of low-conf vs high-conf pixels
+            std::vector<std::pair<float,int>> ci(nf);
+            for(long k=0;k<nf;k++) ci[k]={conf[k],(int)k};
+            std::sort(ci.begin(),ci.end());
+            auto quart=[&](double p){ return ci[(size_t)(p*(nf-1))].first; };
+            float q25=quart(0.25),q50=quart(0.5),q75=quart(0.75),q90=quart(0.9);
+            std::fprintf(stderr,"[DM_DEBUG] conf pct: 25=%.3f 50=%.3f 75=%.3f 90=%.3f\n",q25,q50,q75,q90);
+            auto meanrgb=[&](auto pred){ long s0=0,s1=0,s2=0,c=0;
+                for(long k=0;k<nf;k++) if(pred(conf[k])){s0+=rgb_u8[3*k];s1+=rgb_u8[3*k+1];s2+=rgb_u8[3*k+2];c++;}
+                return std::make_tuple(c,s0/(c?c:1),s1/(c?c:1),s2/(c?c:1)); };
+            for(auto [lab,p] : std::vector<std::pair<std::string,float>>{{"conf<0.5",0.5f},{"conf<q50",q50},{"conf>=q50",q50}}){
+                auto [c,r,g,b] = (lab.find("<q50")!=std::string::npos) ? meanrgb([&](float x){return x<q50;}) : meanrgb([&](float x){return x>=p;});
+                std::fprintf(stderr,"[DM_DEBUG] %s: n=%ld mean=(%ld,%ld,%ld)\n",lab.c_str(),c,r,g,b);
+            }
+        }
+    }
     // 3x4 extrinsic -> 4x4 (append [0,0,0,1]).
     std::array<float,16> ext4{};
     for (int i = 0; i < 12; ++i) ext4[i] = ext[i];
@@ -291,15 +323,28 @@ static int cmd_video(const da::cli::Parsed& p){
     // Per-frame depth+pose+voxelize. Each frame placed at increasing Z (a
     // walk-through gallery). Margin keeps everything in region (0,0).
     da::VoxelizeOptions vopt;
-    vopt.size = std::min(p.video_size, 48);
-    vopt.base_fill = true;
-    vopt.max_axis = 48;
-    const int baseY = 64;
-    const int originX = 32;          // left margin
-    int curZ = 32;                    // start Z, grows per frame
+    vopt.size = std::max(p.video_size, 16);
+    vopt.base_fill = false;           // floating relief only — frames stand upright
+    vopt.max_axis = 256;              // world save has no Structure-Block 48 cap
+    vopt.keep_all = true;             // keep every pixel with valid depth so the
+                                      // relief reproduces the whole frame (the
+                                      // low-confidence sky/bright regions are part
+                                      // of the scene, not noise to filter out).
+    const int baseY = 0;              // floor at y=0; void world spans -64..320
+    const int originX = 16;           // horizontal margin (frames are wide)
+    int curZ = 16;                    // start Z, grows per frame
     const int gap = std::max(p.video_gap, 1);
 
     std::vector<da::PlacedGrid> grids;
+    // Optional per-frame front-face dump for crosscheck against the source
+    // frames. The face the player sees walking +Z through a frame is, at
+    // each (x,y), the color of the occupied voxel at the smallest Z. We emit
+    // that as raw RGB so a Python pass can render it beside the source frame.
+    std::string facesDir = p.video_faces_dir;
+    if (!facesDir.empty()){
+        std::error_code ec2;
+        std::filesystem::create_directories(facesDir, ec2);
+    }
     for (size_t i = 0; i < frames.size(); ++i){
         da::Image img;
         if (!da::load_image_rgb(frames[i], img)){
@@ -318,6 +363,45 @@ static int cmd_video(const da::cli::Parsed& p){
         std::vector<const uint8_t*> imgs_u8 { rgb_u8.data() };
         da::VoxelGrid g = da::voxelize(depth, conf, K, E, imgs_u8, H, W, 1, vopt);
         if (g.nx == 0){ std::fprintf(stderr, "warn: empty voxel grid on frame %zu\n", i); continue; }
+        // Before reorientation: dump the raw (pre-reorient) grid so we can
+        // analyze which axis maps to image rows/columns.
+        if (std::getenv("DM_DEBUG_VOX")) {
+            char vp[512]; std::snprintf(vp,sizeof(vp),"%s/grid%04zu.bin",facesDir.c_str(),i+1);
+            std::ofstream gf(vp,std::ios::binary);
+            uint32_t hdr[3]={(uint32_t)g.nx,(uint32_t)g.ny,(uint32_t)g.nz};
+            gf.write((const char*)hdr,12);
+            gf.write((const char*)g.grid.data(),(std::streamsize)g.grid.size());
+        }
+        g = da::reorient_video_frame(g);
+        // Dump the front face (min-Z slice) as raw RGB for crosscheck. The grid
+        // is indexed [x*ny*nz + y*nz + z]; for each (x,y) take the smallest z
+        // with a non-air cell and emit that block's curated color.
+        if (!facesDir.empty()){
+            const int nx = g.nx, ny = g.ny, nz = g.nz;
+            // Row-major image: width=nx, height=ny. The post-reorient grid has
+            // Y = image height, so row index equals voxel y directly.
+            std::vector<uint8_t> face((size_t)nx * ny * 3, 0);
+            for (int y = 0; y < ny; ++y) {
+                for (int x = 0; x < nx; ++x) {
+                    uint8_t r = 0, gr = 0, b = 0;
+                    for (int z = 0; z < nz; ++z) {
+                        uint8_t s = g.grid[(size_t)x * ny * nz + (size_t)y * nz + z];
+                        if (s == 0) continue;
+                        if (da::voxelize_block_rgb(s, r, gr, b)) break;
+                    }
+                    size_t dst = ((size_t)y * nx + x) * 3;
+                    face[dst + 0] = r; face[dst + 1] = gr; face[dst + 2] = b;
+                }
+            }
+            char fp[512];
+            std::snprintf(fp, sizeof(fp), "%s/f%04zu.bin", facesDir.c_str(), i + 1);
+            std::ofstream f(fp, std::ios::binary);
+            if (f){
+                uint32_t hdr[2] = { (uint32_t)nx, (uint32_t)ny }; // width, height
+                f.write((const char*)hdr, 8);
+                f.write((const char*)face.data(), (std::streamsize)face.size());
+            }
+        }
         da::PlacedGrid pg;
         pg.grid = std::move(g);
         pg.origin_x = originX;
@@ -332,6 +416,7 @@ static int cmd_video(const da::cli::Parsed& p){
 
     da::WorldOptions wopt;
     wopt.level_name = "depth-minecraft video";
+    wopt.gallery_gap = gap;
     if (!da::write_world_multi(p.output_world_dir, grids, wopt)){
         std::fprintf(stderr, "error: write_world_multi failed\n"); return 1; }
     std::printf("wrote walk-through world %s (%zu frames)\n", p.output_world_dir.c_str(), grids.size());

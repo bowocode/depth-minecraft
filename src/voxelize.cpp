@@ -86,6 +86,13 @@ const char* voxelize_block_name(int palette_index) {
     return kBlocks[i].id;
 }
 
+bool voxelize_block_rgb(int palette_index, uint8_t& r, uint8_t& g, uint8_t& b) {
+    int i = palette_index - 1;
+    if (i < 0 || i >= (int)(sizeof(kBlocks) / sizeof(kBlocks[0]))) return false;
+    r = kBlocks[i].r; g = kBlocks[i].g; b = kBlocks[i].b;
+    return true;
+}
+
 VoxelGrid voxelize(const std::vector<float>& depth,
                     const std::vector<float>& conf,
                     const std::vector<std::array<float, 9>>& K,
@@ -94,9 +101,11 @@ VoxelGrid voxelize(const std::vector<float>& depth,
                     int H, int W, int N, const VoxelizeOptions& opt) {
     VoxelGrid g;
 
-    // 1) Adaptive confidence threshold (mirrors write_glb).
+    // 1) Adaptive confidence threshold (mirrors write_glb), unless keep_all.
     float conf_thr;
-    if (conf.empty()) {
+    if (opt.keep_all) {
+        conf_thr = 0.0f;                   // accept every pixel with valid depth
+    } else if (conf.empty()) {
         conf_thr = opt.conf_thresh;
     } else {
         double lower = percentile_linear(conf, opt.conf_thresh_percentile);
@@ -220,6 +229,31 @@ VoxelGrid voxelize(const std::vector<float>& depth,
     g.nx = nx; g.ny = ny; g.nz = nz;
     g.grid = std::move(grid);
     return g;
+}
+
+VoxelGrid reorient_video_frame(const VoxelGrid& g) {
+    // The voxelizer emits a relief where:
+    //   x = image width, y = depth/relief thickness, z = image height.
+    // For a walk-through gallery we want vertical billboards. The face that
+    // matches the source is the min-Y plane; mapping to Minecraft:
+    //   world X = image width (unchanged)
+    //   world Y = image height (raw Z, bottom->top without flip)
+    //   world Z = depth (raw Y, toward the walk path)
+    // No vertical flip: image row 0 already maps to the top of the relief.
+    VoxelGrid r;
+    r.nx = g.nx;
+    r.ny = g.nz;
+    r.nz = g.ny;
+    r.grid.assign((size_t)r.nx * r.ny * r.nz, 0);
+    for (int x = 0; x < g.nx; ++x)
+        for (int y = 0; y < g.ny; ++y)
+            for (int z = 0; z < g.nz; ++z) {
+                uint8_t v = g.grid[(size_t)x * g.ny * g.nz + (size_t)y * g.nz + z];
+                if (v == 0) continue;
+                size_t dst = (size_t)x * r.ny * r.nz + (size_t)z * r.nz + y;
+                r.grid[dst] = v;
+            }
+    return r;
 }
 
 } // namespace da
