@@ -323,24 +323,28 @@ void serialize_level_dat(std::vector<uint8_t>& gz_out, const WorldOptions& opt,
     nbt::put_name(n, Tag::BYTE, "bonus_chest"); nbt::put_i8(n, 0);
     nbt::put_name(n, Tag::COMPOUND, "dimensions");
 
-    // helper to emit one dimension: {type, generator:{type, biome_source, settings}}
+    // helper to emit one dimension: {type, generator:{type, biome_source, settings}}.
+    // The End uses a special biome_source type "minecraft:the_end" with NO preset
+    // field; overworld and the Nether use multi_noise + a preset STRING.
     auto emit_dim = [&](const char* dim_type, const char* biome_type, const char* preset,
-                        const char* settings_preset) {
+                        const char* settings_preset, bool has_preset) {
         nbt::put_name(n, Tag::COMPOUND, dim_type);
         nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, dim_type);
         nbt::put_name(n, Tag::COMPOUND, "generator");
         nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:noise");
         nbt::put_name(n, Tag::COMPOUND, "biome_source");
         nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, biome_type);
-        nbt::put_name(n, Tag::STRING, "preset"); nbt::put_string(n, preset);
+        if (has_preset) {
+            nbt::put_name(n, Tag::STRING, "preset"); nbt::put_string(n, preset);
+        }
         nbt::put_u8(n, Tag::END); // end biome_source
         nbt::put_name(n, Tag::STRING, "settings"); nbt::put_string(n, settings_preset);
         nbt::put_u8(n, Tag::END); // end generator
         nbt::put_u8(n, Tag::END); // end dimension
     };
-    emit_dim("minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld", "minecraft:overworld");
-    emit_dim("minecraft:the_nether", "minecraft:multi_noise", "minecraft:nether", "minecraft:nether");
-    emit_dim("minecraft:the_end",    "minecraft:multi_noise", "minecraft:end", "minecraft:end");
+    emit_dim("minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld", "minecraft:overworld", true);
+    emit_dim("minecraft:the_nether", "minecraft:multi_noise", "minecraft:nether",  "minecraft:nether",  true);
+    emit_dim("minecraft:the_end",    "minecraft:the_end",    "",                   "minecraft:end",     false);
     nbt::put_u8(n, Tag::END); // end dimensions
     nbt::put_u8(n, Tag::END); // end WorldGenSettings
     nbt::put_u8(n, Tag::END); // end Data
