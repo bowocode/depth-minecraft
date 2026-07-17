@@ -261,8 +261,8 @@ void serialize_level_dat(std::vector<uint8_t>& gz_out, const WorldOptions& opt,
     nbt::put_name(n, Tag::INT, "SpawnZ"); nbt::put_i32(n, spawnZ);
     nbt::put_name(n, Tag::BYTE, "hardcore"); nbt::put_i8(n, 0);
     nbt::put_name(n, Tag::BYTE, "DifficultyLocked"); nbt::put_i8(n, 0);
-    nbt::put_name(n, Tag::INT, "Difficulty"); nbt::put_i32(n, 2); // peaceful=0 normal=2
-    nbt::put_name(n, Tag::BYTE, "clearWeatherTime"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::BYTE, "Difficulty"); nbt::put_i8(n, 2); // peaceful=0 normal=2
+    nbt::put_name(n, Tag::INT, "clearWeatherTime"); nbt::put_i32(n, 0);
     nbt::put_name(n, Tag::INT, "rainTime"); nbt::put_i32(n, 0);
     nbt::put_name(n, Tag::BYTE, "raining"); nbt::put_i8(n, 0);
     nbt::put_name(n, Tag::INT, "thunderTime"); nbt::put_i32(n, 0);
@@ -289,9 +289,8 @@ void serialize_level_dat(std::vector<uint8_t>& gz_out, const WorldOptions& opt,
     nbt::put_name(n, Tag::LIST, "ServerBrands");
     nbt::put_u8(n, Tag::STRING); nbt::put_i32(n, 0);
     nbt::put_name(n, Tag::LIST, "ScheduledEvents");
-    nbt::put_u8(n, Tag::COMPOUND); nbt::put_i32(n, 0);
-    nbt::put_name(n, Tag::LIST, "CustomBossEvents");
-    nbt::put_u8(n, Tag::COMPOUND); nbt::put_i32(n, 0);
+    nbt::put_u8(n, Tag::END);   nbt::put_i32(n, 0); // empty list, element type = TAG_End (matches vanilla)
+    nbt::put_name(n, Tag::COMPOUND, "CustomBossEvents"); nbt::put_u8(n, Tag::END);
     nbt::put_name(n, Tag::COMPOUND, "DataPacks");
     nbt::put_name(n, Tag::LIST, "Enabled");  nbt::put_u8(n, Tag::STRING); nbt::put_i32(n, 0);
     nbt::put_name(n, Tag::LIST, "Disabled"); nbt::put_u8(n, Tag::STRING); nbt::put_i32(n, 0);
