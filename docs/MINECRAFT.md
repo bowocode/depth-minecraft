@@ -55,6 +55,25 @@ The world is generated with a `minecraft:noise` overworld generator and a single
 game never regenerates terrain over them. Unexplored chunks around the sculpture generate
 normally when the player walks into them.
 
+### `--video` / `video` subcommand (video → walk-through world)
+
+Turn a video clip into a single world whose frames are laid end-to-end along the
+Z axis, so walking forward through the world walks through the video timeline.
+
+```sh
+./build/examples/cli/dm-cli video \
+    --model models/depth-anything-small-f32.gguf \
+    --input clip.mov \
+    --world video_world/ \
+    --fps 3 --width 640 --size 32 --gap 6
+```
+
+Frames are extracted with **ffmpeg** (a runtime dependency — `ffmpeg` must be on your
+`PATH`) at `--fps` frames per second, downscaled to `--width`, depth-estimated and
+voxelized per frame at `--size` blocks along the longest axis, then placed at
+increasing world Z with `--gap` blocks of air between them. The result is one world
+save with the spawn point in front of the first frame.
+
 ### `--minecraft <out.nbt>` (structure file)
 
 Then load `scene.nbt` into a Minecraft world:

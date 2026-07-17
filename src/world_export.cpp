@@ -316,6 +316,95 @@ void serialize_level_dat(std::vector<uint8_t>& gz_out, const WorldOptions& opt,
 
 } // namespace
 
+namespace {
+using ChunkSections = std::map<std::pair<int,int>, std::unordered_map<int, std::vector<int>>>;
+
+// Add a placed voxel grid's cells into the shared chunk/section buckets.
+// worldX = origin_x + x, worldZ = origin_z + z, worldY = base_y + y.
+void add_grid(ChunkSections& cs, const VoxelGrid& g, int originX, int originZ, int baseY) {
+    const int nx = g.nx, ny = g.ny, nz = g.nz;
+    for (int x = 0; x < nx; ++x)
+        for (int z = 0; z < nz; ++z)
+            for (int y = 0; y < ny; ++y) {
+                uint8_t s = g.grid[(size_t)x * ny * nz + (size_t)y * nz + z];
+                if (s == 0) continue;
+                int wx = originX + x, wz = originZ + z, wy = baseY + y;
+                int ccx = wx >> 4, ccz = wz >> 4;
+                int sy = wy >> 4;
+                int ry = wy & 15, rz = wz & 15, rx = wx & 15;
+                int cell = ry * 256 + rz * 16 + rx;
+                auto& sec = cs[{ccx, ccz}][sy];
+                if (sec.empty()) sec.assign(4096, 0);   // air default
+                sec[cell] = (int)s;
+            }
+}
+
+// Serialize all collected chunks into one region file (region 0,0) and write
+// the world directory + level.dat. Spawn set near (spawnX, spawnZ).
+bool write_world_dir(const std::string& out_dir, const ChunkSections& chunkSections,
+                     int spawnX, int spawnY, int spawnZ, const WorldOptions& opt) {
+    if (chunkSections.empty()) return false;
+
+    // Per-chunk WORLD_SURFACE heightmap, then serialize.
+    std::map<std::pair<int,int>, std::vector<uint8_t>> chunkNbt;
+    for (const auto& kv : chunkSections) {
+        int ccx = kv.first.first, ccz = kv.first.second;
+        std::vector<int> heightSurface(256, -1);
+        for (const auto& sec_kv : kv.second) {
+            int sy = sec_kv.first;
+            const auto& cells = sec_kv.second;
+            if (cells.empty()) continue;
+            int worldYBase = sy * 16;
+            for (int rx = 0; rx < 16; ++rx)
+                for (int rz = 0; rz < 16; ++rz) {
+                    int bestLocal = -1;
+                    for (int ry = 15; ry >= 0; --ry)
+                        if (cells[ry * 256 + rz * 16 + rx] != 0) { bestLocal = ry; break; }
+                    if (bestLocal >= 0) {
+                        int h = worldYBase + bestLocal;
+                        int col = rz * 16 + rx;
+                        if (h > heightSurface[col]) heightSurface[col] = h;
+                    }
+                }
+        }
+        std::vector<int> hs(256);
+        for (int i = 0; i < 256; ++i) hs[i] = heightSurface[i] < 0 ? 0 : std::min(383, heightSurface[i] + 1);
+        std::vector<uint8_t> nbt;
+        serialize_chunk(nbt, ccx, ccz, kv.second, hs, opt.data_version);
+        chunkNbt[{ccx, ccz}] = std::move(nbt);
+    }
+
+    // chunk-in-region coords (region 0,0 covers chunk coords 0..31).
+    std::map<std::pair<int,int>, std::vector<uint8_t>> regionChunks;
+    for (auto& kv : chunkNbt)
+        regionChunks[{kv.first.first & 31, kv.first.second & 31}] = std::move(kv.second);
+
+    if (!make_dirs(out_dir)) return false;
+    std::string region_dir = out_dir + "/region";
+    if (!make_dirs(region_dir)) return false;
+    if (!write_region(region_dir + "/r.0.0.mca", regionChunks)) return false;
+
+    std::vector<uint8_t> levelGz;
+    serialize_level_dat(levelGz, opt, spawnX, spawnY, spawnZ);
+    {
+        std::ofstream f(out_dir + "/level.dat", std::ios::binary);
+        if (!f) return false;
+        f.write((const char*)levelGz.data(), (std::streamsize)levelGz.size());
+        if (!f.good()) return false;
+    }
+    {
+        std::ofstream f(out_dir + "/level.dat_old", std::ios::binary);
+        f.write((const char*)levelGz.data(), (std::streamsize)levelGz.size());
+    }
+    {
+        std::ofstream f(out_dir + "/session.lock", std::ios::binary);
+        uint8_t zero[8] = {0,0,0,0,0,0,0,0};
+        f.write((const char*)zero, 8);
+    }
+    return true;
+}
+} // namespace
+
 bool write_world(const std::string& out_dir,
                  const std::vector<float>& depth,
                  const std::vector<float>& conf,
@@ -334,112 +423,45 @@ bool write_world(const std::string& out_dir,
     if (g.nx == 0) return false;
     const int nx = g.nx, ny = g.ny, nz = g.nz;
 
-    // Place the sculpture so its base (y=0 of the grid) sits at world Y=base_y,
-    // centered around the X/Z origin. Use a margin so all chunks fall in region
-    // (0,0) (chunk coords 0..31): world X,Z in [0, 512) => region 0.
-    int margin = 32;                                  // blocks of empty air around
-    int originX = margin;                             // world X of grid x=0
-    int originZ = margin;                              // world Z of grid z=0
+    // Single sculpture: base at base_y, centered with a margin so chunks fall in
+    // region (0,0) (chunk coords 0..31).
+    int margin = 32;
+    int originX = margin, originZ = margin;
     int baseY = opt.base_y;
 
-    // Gather all occupied world cells into per-chunk, per-section buckets.
-    // worldX = originX + x, worldZ = originZ + z, worldY = baseY + y.
-    // chunk = floor(worldX/16), sectionY = floor(worldY/16).
-    // Within a section, cell index (YZX) = (worldY%16)*256 + (worldZ%16)*16 + (worldX%16).
-    std::map<std::pair<int,int>, std::unordered_map<int, std::vector<int>>> chunkSections;
-    for (int x = 0; x < nx; ++x)
-        for (int z = 0; z < nz; ++z)
-            for (int y = 0; y < ny; ++y) {
-                uint8_t s = g.grid[(size_t)x * ny * nz + (size_t)y * nz + z];
-                if (s == 0) continue;
-                int wx = originX + x, wz = originZ + z, wy = baseY + y;
-                int ccx = wx >> 4, ccz = wz >> 4;
-                int sy = wy >> 4;
-                int ry = wy & 15, rz = wz & 15, rx = wx & 15;
-                int cell = ry * 256 + rz * 16 + rx;
-                auto& sec = chunkSections[{ccx, ccz}][sy];
-                if (sec.empty()) sec.assign(4096, 0);   // air default
-                sec[cell] = (int)s;
-            }
+    ChunkSections chunkSections;
+    add_grid(chunkSections, g, originX, originZ, baseY);
     if (chunkSections.empty()) return false;
 
-    // Build per-chunk heightmaps (WORLD_SURFACE: highest non-air world Y per
-    // (x,z) column within the chunk). -1 if the column is empty.
-    std::map<std::pair<int,int>, std::vector<uint8_t>> chunkNbt;
-    int maxChunkX = 0, maxChunkZ = 0;
-    for (auto& kv : chunkSections) {
-        int ccx = kv.first.first, ccz = kv.first.second;
-        maxChunkX = std::max(maxChunkX, ccx);
-        maxChunkZ = std::max(maxChunkZ, ccz);
-        std::vector<int> heightSurface(256, -1);
-        // For each (rx,rz) column, the highest non-air world Y across all sections.
-        for (auto& sec_kv : kv.second) {
-            int sy = sec_kv.first;
-            const auto& cells = sec_kv.second;
-            if (cells.empty()) continue;
-            int worldYBase = sy * 16;
-            for (int rx = 0; rx < 16; ++rx)
-                for (int rz = 0; rz < 16; ++rz) {
-                    int bestLocal = -1;
-                    for (int ry = 15; ry >= 0; --ry)
-                        if (cells[ry * 256 + rz * 16 + rx] != 0) { bestLocal = ry; break; }
-                    if (bestLocal >= 0) {
-                        int h = worldYBase + bestLocal;
-                        int col = rz * 16 + rx;
-                        if (h > heightSurface[col]) heightSurface[col] = h;
-                    }
-                }
-        }
-        // Minecraft WORLD_SURFACE heightmap stores the Y ABOVE the top block
-        // (i.e. first air Y), so add 1; clamp.
-        std::vector<int> hs(256);
-        for (int i = 0; i < 256; ++i) hs[i] = heightSurface[i] < 0 ? 0 : std::min(383, heightSurface[i] + 1);
-
-        std::vector<uint8_t> nbt;
-        serialize_chunk(nbt, ccx, ccz, kv.second, hs, opt.data_version);
-        chunkNbt[{ccx, ccz}] = std::move(nbt);
-    }
-
-    // All chunks fall in one region: region (0,0) => region/r.0.0.mca, chunk
-    // coords within region = (ccx, ccz) (since ccx,ccz >= 0 and < 32 here).
-    std::map<std::pair<int,int>, std::vector<uint8_t>> regionChunks;
-    for (auto& kv : chunkNbt) {
-        // chunk-in-region coords = chunk coords mod 32 (region 0,0 covers 0..31).
-        regionChunks[{kv.first.first & 31, kv.first.second & 31}] = std::move(kv.second);
-    }
-
-    // Write the world directory.
-    if (!make_dirs(out_dir)) return false;
-    std::string region_dir = out_dir + "/region";
-    if (!make_dirs(region_dir)) return false;
-    if (!write_region(region_dir + "/r.0.0.mca", regionChunks)) return false;
-
-    // level.dat
     int spawnX = originX + nx / 2;
-    int spawnZ = originZ + nz / 2 + nz / 2 + 4;   // in front of the sculpture (positive Z)
+    int spawnZ = originZ + nz / 2 + nz / 2 + 4;   // in front of the sculpture (+Z)
     int spawnY = baseY + ny + 2;
-    std::vector<uint8_t> levelGz;
-    serialize_level_dat(levelGz, opt, spawnX, spawnY, spawnZ);
-    {
-        std::ofstream f(out_dir + "/level.dat", std::ios::binary);
-        if (!f) return false;
-        f.write((const char*)levelGz.data(), (std::streamsize)levelGz.size());
-        if (!f.good()) return false;
+    return write_world_dir(out_dir, chunkSections, spawnX, spawnY, spawnZ, opt);
+}
+
+bool write_world_multi(const std::string& out_dir,
+                       const std::vector<PlacedGrid>& grids,
+                       const WorldOptions& opt) {
+    if (grids.empty()) return false;
+    ChunkSections chunkSections;
+    int firstOriginX = 0, firstOriginZ = 0, firstNx = 0, firstNz = 0, firstNy = 0, firstBaseY = opt.base_y;
+    bool any = false;
+    for (const auto& pg : grids) {
+        if (pg.grid.nx == 0) continue;
+        add_grid(chunkSections, pg.grid, pg.origin_x, pg.origin_z, pg.base_y);
+        any = true;
+        if (firstNx == 0) {
+            firstOriginX = pg.origin_x; firstOriginZ = pg.origin_z;
+            firstNx = pg.grid.nx; firstNz = pg.grid.nz; firstNy = pg.grid.ny;
+            firstBaseY = pg.base_y;
+        }
     }
-    // level.dat_old (copy)
-    {
-        std::ofstream f(out_dir + "/level.dat_old", std::ios::binary);
-        f.write((const char*)levelGz.data(), (std::streamsize)levelGz.size());
-    }
-    // session.lock (8-byte: 0 + 4-byte type 0 + ...). Minecraft writes a fixed
-    // 8-byte file: 4 bytes (0) + 4 bytes timestamp-ish. The simplest valid one
-    // is 8 zero bytes; MC rewrites it on open.
-    {
-        std::ofstream f(out_dir + "/session.lock", std::ios::binary);
-        uint8_t zero[8] = {0,0,0,0,0,0,0,0};
-        f.write((const char*)zero, 8);
-    }
-    return true;
+    if (!any) return false;
+    // Spawn in front of the first frame (positive Z), high enough to see it.
+    int spawnX = firstOriginX + firstNx / 2;
+    int spawnZ = firstOriginZ + firstNz / 2 + 8;
+    int spawnY = firstBaseY + firstNy + 4;
+    return write_world_dir(out_dir, chunkSections, spawnX, spawnY, spawnZ, opt);
 }
 
 } // namespace da

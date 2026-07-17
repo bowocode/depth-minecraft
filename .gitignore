@@ -12,3 +12,6 @@ __pycache__/
 
 # recorder intermediate outputs
 /out/
+
+# macOS
+.DS_Store

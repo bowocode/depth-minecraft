@@ -11,6 +11,7 @@ void print_help(){
         "  dm-cli depth --model <gguf> --input <img> [--glb <out.glb>] [--colmap <out_dir>] [--colmap-txt <out_dir>] [--minecraft <out.nbt>] [--world <out_dir>]   (single-image 3D export / Minecraft voxel build)\n"
         "  dm-cli depth --model <anyview.gguf> --metric-model <metric.gguf> --input <img> [--pfm <out.pfm>]   (nested metric-scale depth)\n"
         "  dm-cli depth --model <gguf> --input a.png --input b.png [--out-prefix out] [--no-invert]   (multi-view)\n"
+        "  dm-cli video --model <gguf> --input <vid> --world <out_dir> [--fps N] [--width W] [--gap B] [--size S] [--threads N]   (video -> walk-through Minecraft world; needs ffmpeg)\n"
         "  dm-cli reconstruct --model <giant.gguf> --input <img> --ply <out.ply> [--pose <out.json>]\n"
         "  dm-cli quantize <in.gguf> <out.gguf> <type>   (type: f16|q8_0|q6_k|q5_k|q4_k)\n");
 }
@@ -54,6 +55,25 @@ Parsed parse(int argc, char** argv){
         }
         if (r.model.empty()) r.error = "depth: --model required";
         else if (r.inputs.empty()) r.error = "depth: --input required";
+        return r;
+    }
+    if (first == "video"){
+        r.sub = Sub::Video;
+        for (int i=2;i<argc;++i){
+            std::string a = argv[i];
+            if (a == "--model" && i+1<argc){ r.model = argv[++i]; }
+            else if (a == "--input" && i+1<argc){ r.input = argv[++i]; }
+            else if (a == "--world" && i+1<argc){ r.output_world_dir = argv[++i]; }
+            else if (a == "--fps" && i+1<argc){ r.video_fps = std::atoi(argv[++i]); }
+            else if (a == "--width" && i+1<argc){ r.video_width = std::atoi(argv[++i]); }
+            else if (a == "--gap" && i+1<argc){ r.video_gap = std::atoi(argv[++i]); }
+            else if (a == "--size" && i+1<argc){ r.video_size = std::atoi(argv[++i]); }
+            else if (a == "--threads" && i+1<argc){ r.n_threads = std::atoi(argv[++i]); }
+            else { r.error = "unknown flag: " + a; return r; }
+        }
+        if (r.model.empty()) r.error = "video: --model required";
+        else if (r.input.empty()) r.error = "video: --input required";
+        else if (r.output_world_dir.empty()) r.error = "video: --world <out_dir> required";
         return r;
     }
     if (first == "reconstruct"){

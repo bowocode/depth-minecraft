@@ -1,4 +1,5 @@
 #pragma once
+#include "voxelize.hpp"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -35,5 +36,25 @@ bool write_world(const std::string& out_dir,
                  const std::vector<std::array<float, 16>>& ext,
                  const std::vector<const uint8_t*>& images_u8,
                  int H, int W, int N, const WorldOptions& opt);
+
+// A pre-voxelized sculpture with a world-space placement: the grid is placed so
+// its base (grid y=0) sits at world Y = base_y, and its (x=0,z=0) corner sits at
+// (origin_x, origin_z). Used to assemble a multi-frame walk-through world from
+// several voxel grids without re-running the pipeline.
+struct PlacedGrid {
+    VoxelGrid grid;     // from voxelize()
+    int origin_x = 0;
+    int origin_z = 0;
+    int base_y = 64;
+};
+
+// Assemble several placed voxel grids into one Java Edition world save (one
+// region file, one level.dat). Spawn is set in front of the first grid. Used by
+// the video path: each sampled frame is a grid placed at increasing Z so the
+// player walks through the video timeline. Returns false on I/O error or if no
+// grid contributes any block.
+bool write_world_multi(const std::string& out_dir,
+                       const std::vector<PlacedGrid>& grids,
+                       const WorldOptions& opt);
 
 } // namespace da

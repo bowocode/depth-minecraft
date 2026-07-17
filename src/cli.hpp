@@ -2,7 +2,7 @@
 #include <string>
 #include <vector>
 namespace da { namespace cli {
-enum class Sub { Info, Depth, Reconstruct, Quantize, Help, None };
+enum class Sub { Info, Depth, Reconstruct, Quantize, Video, Help, None };
 struct Parsed {
     Sub sub = Sub::None;
     std::string model;
@@ -21,6 +21,12 @@ struct Parsed {
     std::string q_in, q_out, q_type;   // quantize: <in.gguf> <out.gguf> <type>
     int n_threads = 0;                 // --threads N (0 => engine default of 1)
     int repeat    = 0;                 // --repeat N  (bench hook: time N inferences, then exit)
+    // video subcommand
+    std::string output_world_dir;      // video: --world <dir>  (single walk-through world)
+    int video_fps   = 3;               // --fps N : sample N frames per second
+    int video_width = 640;             // --width W : downscale frames to this width (0 = native)
+    int video_gap   = 6;               // --gap B : blocks of air between successive frames
+    int video_size  = 32;              // --size S : blocks along the longest axis per frame (<=48)
     bool invert = true;
     // Single-image depth uses the REAL DA3 native-resolution resize by default.
     // --legacy-resize forces the old floor-to-patch path (fixture parity only).

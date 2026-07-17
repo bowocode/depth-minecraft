@@ -8,14 +8,17 @@
 #include "glb_export.hpp"
 #include "minecraft_export.hpp"
 #include "world_export.hpp"
+#include "voxelize.hpp"
 #include "colmap_export.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <vector>
 #include <string>
 #include <utility>
 #include <chrono>
+#include <filesystem>
 static int cmd_info(const std::string& model){
     auto eng = da::Engine::load(model, 1);
     if (!eng){ std::fprintf(stderr, "error: load failed\n"); return 1; }
@@ -239,6 +242,104 @@ static int cmd_quantize(const da::cli::Parsed& p){
     std::printf("wrote %s (%s)\n", p.q_out.c_str(), p.q_type.c_str());
     return 0;
 }
+
+// video -> walk-through Minecraft world. Extracts frames with ffmpeg (runtime
+// dep), runs the same depth+pose+voxelize pipeline per frame, and places each
+// frame's sculpture at increasing world Z so walking forward = walking through
+// the video timeline.
+static int cmd_video(const da::cli::Parsed& p){
+    // ffmpeg is required for frame extraction.
+    if (std::system("ffmpeg -version > /dev/null 2>&1") != 0){
+        std::fprintf(stderr, "error: ffmpeg not found on PATH (needed to extract video frames)\n"); return 1;
+    }
+    auto eng = da::Engine::load(p.model, p.n_threads);
+    if (!eng){ std::fprintf(stderr, "error: load failed\n"); return 1; }
+
+    // Temp dir for extracted frames.
+    std::filesystem::path tmp = std::filesystem::temp_directory_path() / "dm-video-frames";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
+    std::string tmps = tmp.string();
+    // Escape the input path for the shell minimally (wrap in single quotes,
+    // doubling any embedded single quotes).
+    auto shell_escape = [](const std::string& s){
+        std::string out = "'";
+        for (char c : s){ if (c == '\'') out += "'\\''"; else out += c; }
+        out += "'";
+        return out;
+    };
+    char vf[256];
+    if (p.video_width > 0)
+        std::snprintf(vf, sizeof(vf), "scale=%d:-2,fps=%d", p.video_width, std::max(p.video_fps,1));
+    else
+        std::snprintf(vf, sizeof(vf), "fps=%d", std::max(p.video_fps,1));
+    std::string cmd = "ffmpeg -y -v error -i " + shell_escape(p.input) +
+                     " -vf \"" + vf + "\" \"" + tmps + "/f%04d.png\"";
+    if (std::system(cmd.c_str()) != 0){
+        std::fprintf(stderr, "error: ffmpeg frame extraction failed\n"); return 1;
+    }
+    // Collect frame paths in order.
+    std::vector<std::string> frames;
+    for (auto& e : std::filesystem::directory_iterator(tmp)){
+        if (e.path().extension() == ".png") frames.push_back(e.path().string());
+    }
+    std::sort(frames.begin(), frames.end());
+    if (frames.empty()){ std::fprintf(stderr, "error: no frames extracted\n"); return 1; }
+    std::printf("extracted %zu frames\n", frames.size());
+
+    // Per-frame depth+pose+voxelize. Each frame placed at increasing Z (a
+    // walk-through gallery). Margin keeps everything in region (0,0).
+    da::VoxelizeOptions vopt;
+    vopt.size = std::min(p.video_size, 48);
+    vopt.base_fill = true;
+    vopt.max_axis = 48;
+    const int baseY = 64;
+    const int originX = 32;          // left margin
+    int curZ = 32;                    // start Z, grows per frame
+    const int gap = std::max(p.video_gap, 1);
+
+    std::vector<da::PlacedGrid> grids;
+    for (size_t i = 0; i < frames.size(); ++i){
+        da::Image img;
+        if (!da::load_image_rgb(frames[i], img)){
+            std::fprintf(stderr, "warn: skip unreadable frame %s\n", frames[i].c_str()); continue; }
+        std::vector<float> depth, conf; std::array<float,12> ext; std::array<float,9> intr; int H=0,W=0;
+        if (!eng->depth_pose_native(img, depth, conf, ext, intr, H, W)){
+            std::fprintf(stderr, "warn: depth+pose failed on frame %zu\n", i); continue; }
+        da::Preprocessed pp; std::vector<uint8_t> rgb_u8;
+        if (!da::preprocess_real(img, eng->config(), pp, &rgb_u8) || pp.H != H || pp.W != W){
+            std::fprintf(stderr, "warn: preprocess failed on frame %zu\n", i); continue; }
+        std::array<float,16> ext4{};
+        for (int k = 0; k < 12; ++k) ext4[k] = ext[k];
+        ext4[12]=0; ext4[13]=0; ext4[14]=0; ext4[15]=1;
+        std::vector<std::array<float,9>>  K { intr };
+        std::vector<std::array<float,16>> E { ext4 };
+        std::vector<const uint8_t*> imgs_u8 { rgb_u8.data() };
+        da::VoxelGrid g = da::voxelize(depth, conf, K, E, imgs_u8, H, W, 1, vopt);
+        if (g.nx == 0){ std::fprintf(stderr, "warn: empty voxel grid on frame %zu\n", i); continue; }
+        da::PlacedGrid pg;
+        pg.grid = std::move(g);
+        pg.origin_x = originX;
+        pg.origin_z = curZ;
+        pg.base_y = baseY;
+        grids.push_back(std::move(pg));
+        std::printf("  frame %zu/%zu: %dx%dx%d blocks\n", i+1, frames.size(),
+                    grids.back().grid.nx, grids.back().grid.ny, grids.back().grid.nz);
+        curZ += grids.back().grid.nz + gap;
+    }
+    if (grids.empty()){ std::fprintf(stderr, "error: no usable frames\n"); return 1; }
+
+    da::WorldOptions wopt;
+    wopt.data_version = 3578;
+    wopt.level_name = "depth-minecraft video";
+    if (!da::write_world_multi(p.output_world_dir, grids, wopt)){
+        std::fprintf(stderr, "error: write_world_multi failed\n"); return 1; }
+    std::printf("wrote walk-through world %s (%zu frames)\n", p.output_world_dir.c_str(), grids.size());
+    // Best-effort cleanup of temp frames.
+    std::filesystem::remove_all(tmp, ec);
+    return 0;
+}
 int main(int argc, char** argv){
     auto p = da::cli::parse(argc, argv);
     if (!p.error.empty()){ std::fprintf(stderr, "error: %s\n", p.error.c_str()); da::cli::print_help(); return 1; }
@@ -248,6 +349,7 @@ int main(int argc, char** argv){
         case S::Depth: return cmd_depth(p);
         case S::Reconstruct: return cmd_reconstruct(p);
         case S::Quantize: return cmd_quantize(p);
+        case S::Video: return cmd_video(p);
         case S::Help: da::cli::print_help(); return 0;
         default: da::cli::print_help(); return 1;
     }
