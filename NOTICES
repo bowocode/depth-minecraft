@@ -1,0 +1,16 @@
+depth-minecraft
+
+This project is a fork of depth-anything.cpp
+(https://github.com/mudler/depth-anything.cpp) by the LocalAI team.
+
+The upstream project is licensed under the MIT License and is gratefully
+credited here. The original copyright notice is preserved below and in the
+LICENSE file.
+
+  Copyright (c) 2026 the depth-anything.cpp authors
+
+depth-minecraft adds a Minecraft voxel export pipeline (depth -> 3D
+back-projection -> voxel grid -> Minecraft blocks -> vanilla-loadable NBT
+structure file) on top of the original depth + pose inference engine.
+
+All modifications to the engine are released under the same MIT License.

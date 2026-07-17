@@ -12,6 +12,7 @@ struct Parsed {
     std::string output_pose;
     std::string output_ply;            // reconstruct: --ply out.ply
     std::string output_glb;            // depth: --glb out.glb (glTF-2.0 point cloud)
+    std::string output_minecraft;      // depth: --minecraft out.nbt (vanilla structure)
     std::string output_colmap;         // depth: --colmap <dir> (binary COLMAP model)
     bool colmap_binary = true;         // --colmap => bin; --colmap-txt => txt variant
     std::vector<std::string> inputs;   // accumulates repeated --input; >1 => multi-view mode

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(depth_anything VERSION 0.0.1 LANGUAGES C CXX)
+project(depth_minecraft VERSION 0.0.1 LANGUAGES C CXX)
 
 # Absolute path to this project's own root. Use this (not CMAKE_SOURCE_DIR)
 # for every in-tree path so the build works both standalone AND when embedded
@@ -16,7 +16,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(DA_BUILD_TESTS  "Build tests"                              OFF)
-option(DA_BUILD_CLI    "Build da3-cli"                            ON)
+option(DA_BUILD_CLI    "Build dm-cli"                             ON)
 option(DA_SHARED       "Build libdepthanything as a shared lib"   OFF)
 option(DA_GGML_CUDA    "ggml CUDA backend"                        OFF)
 option(DA_GGML_METAL   "ggml Metal backend"                       OFF)
@@ -60,6 +60,7 @@ set(DA_SOURCES
     src/ply_export.cpp
     src/reconstruct.cpp
     src/glb_export.cpp
+    src/minecraft_export.cpp
     src/colmap_export.cpp
     src/cam_pose.cpp
     src/linalg.cpp
@@ -99,4 +100,4 @@ if(DA_BUILD_TESTS AND EXISTS ${DA_ROOT}/tests/CMakeLists.txt)
     enable_testing()
     add_subdirectory(tests)
 endif()
-message(STATUS "depth-anything.cpp configured")
+message(STATUS "depth-minecraft configured")

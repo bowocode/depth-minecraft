@@ -5,14 +5,14 @@ namespace da { namespace cli {
 void print_help(){
     std::printf(
         "usage:\n"
-        "  da3-cli info  --model <gguf>\n"
-        "  da3-cli depth --model <gguf> --input <img> [--pfm <out.pfm>] [--png <out.png>] [--pose <out.json>] [--ray-pose] [--sky <out.pfm>] [--no-invert] [--legacy-resize] [--threads N] [--repeat N]\n"
+        "  dm-cli info  --model <gguf>\n"
+        "  dm-cli depth --model <gguf> --input <img> [--pfm <out.pfm>] [--png <out.png>] [--pose <out.json>] [--ray-pose] [--sky <out.pfm>] [--no-invert] [--legacy-resize] [--threads N] [--repeat N]\n"
         "      (--ray-pose: solve pose from the aux ray field; requires a --with-aux GGUF)\n"
-        "  da3-cli depth --model <gguf> --input <img> [--glb <out.glb>] [--colmap <out_dir>] [--colmap-txt <out_dir>]   (single-image 3D export)\n"
-        "  da3-cli depth --model <anyview.gguf> --metric-model <metric.gguf> --input <img> [--pfm <out.pfm>]   (nested metric-scale depth)\n"
-        "  da3-cli depth --model <gguf> --input a.png --input b.png [--out-prefix out] [--no-invert]   (multi-view)\n"
-        "  da3-cli reconstruct --model <giant.gguf> --input <img> --ply <out.ply> [--pose <out.json>]\n"
-        "  da3-cli quantize <in.gguf> <out.gguf> <type>   (type: f16|q8_0|q6_k|q5_k|q4_k)\n");
+        "  dm-cli depth --model <gguf> --input <img> [--glb <out.glb>] [--colmap <out_dir>] [--colmap-txt <out_dir>] [--minecraft <out.nbt>]   (single-image 3D export / Minecraft voxel build)\n"
+        "  dm-cli depth --model <anyview.gguf> --metric-model <metric.gguf> --input <img> [--pfm <out.pfm>]   (nested metric-scale depth)\n"
+        "  dm-cli depth --model <gguf> --input a.png --input b.png [--out-prefix out] [--no-invert]   (multi-view)\n"
+        "  dm-cli reconstruct --model <giant.gguf> --input <img> --ply <out.ply> [--pose <out.json>]\n"
+        "  dm-cli quantize <in.gguf> <out.gguf> <type>   (type: f16|q8_0|q6_k|q5_k|q4_k)\n");
 }
 Parsed parse(int argc, char** argv){
     Parsed r;
@@ -41,6 +41,7 @@ Parsed parse(int argc, char** argv){
             else if (a == "--pose" && i+1<argc){ r.output_pose = argv[++i]; }
             else if (a == "--out-prefix" && i+1<argc){ r.out_prefix = argv[++i]; }
             else if (a == "--glb" && i+1<argc){ r.output_glb = argv[++i]; }
+            else if (a == "--minecraft" && i+1<argc){ r.output_minecraft = argv[++i]; }
             else if (a == "--colmap" && i+1<argc){ r.output_colmap = argv[++i]; r.colmap_binary = true; }
             else if (a == "--colmap-txt" && i+1<argc){ r.output_colmap = argv[++i]; r.colmap_binary = false; }
             else if (a == "--no-invert"){ r.invert = false; }
@@ -73,7 +74,7 @@ Parsed parse(int argc, char** argv){
         r.sub = Sub::Quantize;
         std::vector<std::string> pos;
         for (int i=2;i<argc;++i) pos.push_back(argv[i]);
-        if (pos.size() != 3){ r.error = "quantize: usage: da3-cli quantize <in.gguf> <out.gguf> <type>"; return r; }
+        if (pos.size() != 3){ r.error = "quantize: usage: dm-cli quantize <in.gguf> <out.gguf> <type>"; return r; }
         r.q_in = pos[0]; r.q_out = pos[1]; r.q_type = pos[2];
         return r;
     }

@@ -1,4 +1,28 @@
-# depth-anything.cpp
+# depth-minecraft
+
+> **Fork of [depth-anything.cpp](https://github.com/mudler/depth-anything.cpp)** by the LocalAI team.
+> Same dependency-free Depth Anything 3 inference engine — now with **Minecraft voxel output**.
+> Feed it a photo, get a vanilla-loadable `.nbt` structure you can paste into a Minecraft world.
+> See [`NOTICES`](NOTICES) for attribution; upstream MIT license preserved.
+
+Turns a single photo into a Minecraft build:
+
+```
+photo.jpg ──▶ depth + camera pose ──▶ 3D point cloud ──▶ voxel grid ──▶ colored blocks ──▶ scene.nbt
+```
+
+```sh
+cmake -B build -DDA_BUILD_CLI=ON -DDA_GGML_METAL=ON && cmake --build build -j
+./build/examples/cli/dm-cli depth --model models/depth-anything-base-f32.gguf \
+    --input photo.jpg --minecraft scene.nbt
+# paste scene.nbt into a world with a structure block
+```
+
+How the voxel pipeline works (back-projection → voxel grid → color-matched vanilla blocks → NBT) is documented in [`docs/MINECRAFT.md`](docs/MINECRAFT.md).
+
+---
+
+# depth-anything.cpp (upstream)
 
 **Brought to you by the [LocalAI](https://github.com/mudler/LocalAI) team**, the folks behind LocalAI, the open-source AI engine that runs any model (LLMs, vision, voice, image, video) on any hardware, no GPU required.
 
