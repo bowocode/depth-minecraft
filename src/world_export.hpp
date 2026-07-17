@@ -20,7 +20,10 @@ struct WorldOptions {
     bool base_fill = true;                  // fill columns down to the base with stone
     int max_axis = 64;                      // hard cap per axis
     int base_y = 64;                        // world Y of the sculpture's base (floor)
-    int data_version = 3578;                // NBT DataVersion (1.20.4)
+    int data_version = 3955;                // NBT DataVersion (1.21.1); chunk format is
+                                            // identical from 1.18+, so the client data-fixes
+                                            // this to any 1.18+ version on load.
+    const char* version_name = "1.21.1";    // human-readable version in the Version compound
     const char* level_name = "depth-minecraft";
     long seed = 0;                          // world seed (a fixed value for reproducibility)
 };

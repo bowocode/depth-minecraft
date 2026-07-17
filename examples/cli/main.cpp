@@ -331,7 +331,6 @@ static int cmd_video(const da::cli::Parsed& p){
     if (grids.empty()){ std::fprintf(stderr, "error: no usable frames\n"); return 1; }
 
     da::WorldOptions wopt;
-    wopt.data_version = 3578;
     wopt.level_name = "depth-minecraft video";
     if (!da::write_world_multi(p.output_world_dir, grids, wopt)){
         std::fprintf(stderr, "error: write_world_multi failed\n"); return 1; }

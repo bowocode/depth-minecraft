@@ -261,51 +261,86 @@ void serialize_level_dat(std::vector<uint8_t>& gz_out, const WorldOptions& opt,
     nbt::put_name(n, Tag::INT, "SpawnZ"); nbt::put_i32(n, spawnZ);
     nbt::put_name(n, Tag::BYTE, "hardcore"); nbt::put_i8(n, 0);
     nbt::put_name(n, Tag::BYTE, "DifficultyLocked"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::INT, "Difficulty"); nbt::put_i32(n, 2); // peaceful=0 normal=2
     nbt::put_name(n, Tag::BYTE, "clearWeatherTime"); nbt::put_i8(n, 0);
     nbt::put_name(n, Tag::INT, "rainTime"); nbt::put_i32(n, 0);
     nbt::put_name(n, Tag::BYTE, "raining"); nbt::put_i8(n, 0);
     nbt::put_name(n, Tag::INT, "thunderTime"); nbt::put_i32(n, 0);
     nbt::put_name(n, Tag::BYTE, "thundering"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::FLOAT, "SpawnAngle"); nbt::put_f32(n, 0.0f);
+    // The classic "level format version" marker; 19133 == the modern NBT
+    // region-based format. The LevelProperties codec reads this.
+    nbt::put_name(n, Tag::INT, "version"); nbt::put_i32(n, 19133);
 
-    // Version
+    // World border defaults (codec expects these in 1.20+).
+    nbt::put_name(n, Tag::DOUBLE, "BorderSize"); nbt::put_f64(n, 59999968.0);
+    nbt::put_name(n, Tag::DOUBLE, "BorderCenterX"); nbt::put_f64(n, 0.0);
+    nbt::put_name(n, Tag::DOUBLE, "BorderCenterZ"); nbt::put_f64(n, 0.0);
+    nbt::put_name(n, Tag::DOUBLE, "BorderSafeZone"); nbt::put_f64(n, 5.0);
+    nbt::put_name(n, Tag::DOUBLE, "BorderDamagePerBlock"); nbt::put_f64(n, 0.2);
+    nbt::put_name(n, Tag::DOUBLE, "BorderSizeLerpTarget"); nbt::put_f64(n, 59999968.0);
+    nbt::put_name(n, Tag::LONG, "BorderSizeLerpTime"); nbt::put_i64(n, 0);
+    nbt::put_name(n, Tag::DOUBLE, "BorderWarningBlocks"); nbt::put_f64(n, 5.0);
+    nbt::put_name(n, Tag::DOUBLE, "BorderWarningTime"); nbt::put_f64(n, 15.0);
+    // WanderingTrader fields the codec reads.
+    nbt::put_name(n, Tag::INT, "WanderingTraderSpawnDelay"); nbt::put_i32(n, 0);
+    nbt::put_name(n, Tag::INT, "WanderingTraderSpawnChance"); nbt::put_i32(n, 50);
+    // Empty lists the codec expects.
+    nbt::put_name(n, Tag::LIST, "ServerBrands");
+    nbt::put_u8(n, Tag::STRING); nbt::put_i32(n, 0);
+    nbt::put_name(n, Tag::LIST, "ScheduledEvents");
+    nbt::put_u8(n, Tag::COMPOUND); nbt::put_i32(n, 0);
+    nbt::put_name(n, Tag::LIST, "CustomBossEvents");
+    nbt::put_u8(n, Tag::COMPOUND); nbt::put_i32(n, 0);
+    nbt::put_name(n, Tag::COMPOUND, "DataPacks");
+    nbt::put_name(n, Tag::LIST, "Enabled");  nbt::put_u8(n, Tag::STRING); nbt::put_i32(n, 0);
+    nbt::put_name(n, Tag::LIST, "Disabled"); nbt::put_u8(n, Tag::STRING); nbt::put_i32(n, 0);
+    nbt::put_u8(n, Tag::END); // end DataPacks
+    nbt::put_name(n, Tag::COMPOUND, "GameRules"); nbt::put_u8(n, Tag::END);
+    nbt::put_name(n, Tag::BYTE, "WasModded"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::COMPOUND, "DragonFight");
+    nbt::put_name(n, Tag::BYTE, "DragonKilled"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::BYTE, "PreviouslyKilled"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::BYTE, "NeedsStateScanning"); nbt::put_i8(n, 1);
+    nbt::put_name(n, Tag::INT_ARRAY, "Gateways"); nbt::put_i32(n, 0);
+    nbt::put_u8(n, Tag::END); // end DragonFight
+
+    // Version (matches the vanilla LevelVersion codec).
     nbt::put_name(n, Tag::COMPOUND, "Version");
     nbt::put_name(n, Tag::INT, "Id"); nbt::put_i32(n, opt.data_version);
-    nbt::put_name(n, Tag::STRING, "Name"); nbt::put_string(n, "1.20.4");
+    nbt::put_name(n, Tag::STRING, "Name"); nbt::put_string(n, opt.version_name);
+    nbt::put_name(n, Tag::STRING, "Series"); nbt::put_string(n, "main");
     nbt::put_name(n, Tag::BYTE, "Snapshot"); nbt::put_i8(n, 0);
     nbt::put_u8(n, Tag::END);
 
-    // WorldGenSettings (1.16+): seed + dimensions -> overworld noise generator.
+    // WorldGenSettings (1.16+). Schema matches a vanilla-generated world: each
+    // dimension's generator uses a preset STRING for settings (not an inline
+    // compound) and a multi_noise biome_source with a preset STRING — this is
+    // what the codec deserializes without error.
     nbt::put_name(n, Tag::COMPOUND, "WorldGenSettings");
-    nbt::put_name(n, Tag::BYTE, "generate_features"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::BYTE, "generate_features"); nbt::put_i8(n, 1);
     nbt::put_name(n, Tag::LONG, "seed"); nbt::put_i64(n, opt.seed);
     nbt::put_name(n, Tag::BYTE, "bonus_chest"); nbt::put_i8(n, 0);
     nbt::put_name(n, Tag::COMPOUND, "dimensions");
-    // minecraft:overworld
-    nbt::put_name(n, Tag::COMPOUND, "minecraft:overworld");
-    nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:overworld");
-    nbt::put_name(n, Tag::COMPOUND, "generator");
-    nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:noise");
-    nbt::put_name(n, Tag::LONG, "seed"); nbt::put_i64(n, opt.seed);
-    nbt::put_name(n, Tag::COMPOUND, "settings");
-    nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:overworld");
-    nbt::put_name(n, Tag::BYTE, "bonus_chest"); nbt::put_i8(n, 0);
-    nbt::put_name(n, Tag::INT, "sea_level"); nbt::put_i32(n, 63);
-    nbt::put_name(n, Tag::BYTE, "disable_mob_generation"); nbt::put_i8(n, 0);
-    nbt::put_name(n, Tag::INT, "height"); nbt::put_i32(n, 384);
-    nbt::put_name(n, Tag::INT, "min_y"); nbt::put_i32(n, -64);
-    nbt::put_name(n, Tag::BYTE, "legacy_chance"); nbt::put_i8(n, 0);
-    nbt::put_u8(n, Tag::END); // settings
-    nbt::put_name(n, Tag::COMPOUND, "biome_source");
-    nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:fixed");
-    nbt::put_name(n, Tag::LONG, "seed"); nbt::put_i64(n, opt.seed);
-    // biomes is a List[String] with the single biome id for a fixed source.
-    nbt::put_name(n, Tag::LIST, "biomes");
-    nbt::put_u8(n, Tag::STRING);                         // element type
-    nbt::put_i32(n, 1);                                  // one entry
-    nbt::put_string(n, "minecraft:plains");
-    nbt::put_u8(n, Tag::END); // end biome_source
-    nbt::put_u8(n, Tag::END); // end generator
-    nbt::put_u8(n, Tag::END); // end minecraft:overworld
+
+    // helper to emit one dimension: {type, generator:{type, biome_source, settings}}
+    auto emit_dim = [&](const char* dim_type, const char* biome_type, const char* preset,
+                        const char* settings_preset) {
+        nbt::put_name(n, Tag::COMPOUND, dim_type);
+        nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, dim_type);
+        nbt::put_name(n, Tag::COMPOUND, "generator");
+        nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:noise");
+        nbt::put_name(n, Tag::COMPOUND, "biome_source");
+        nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, biome_type);
+        nbt::put_name(n, Tag::STRING, "preset"); nbt::put_string(n, preset);
+        nbt::put_u8(n, Tag::END); // end biome_source
+        nbt::put_name(n, Tag::STRING, "settings"); nbt::put_string(n, settings_preset);
+        nbt::put_u8(n, Tag::END); // end generator
+        nbt::put_u8(n, Tag::END); // end dimension
+    };
+    emit_dim("minecraft:overworld", "minecraft:multi_noise", "minecraft:overworld", "minecraft:overworld");
+    emit_dim("minecraft:the_nether", "minecraft:multi_noise", "minecraft:nether", "minecraft:nether");
+    emit_dim("minecraft:the_end",    "minecraft:multi_noise", "minecraft:end", "minecraft:end");
     nbt::put_u8(n, Tag::END); // end dimensions
     nbt::put_u8(n, Tag::END); // end WorldGenSettings
     nbt::put_u8(n, Tag::END); // end Data
