@@ -11,12 +11,51 @@ photo.jpg ──▶ depth + camera pose ──▶ 3D point cloud ──▶ voxel
 ```sh
 cmake -B build -DDA_BUILD_CLI=ON -DDA_GGML_METAL=ON   # or -DDA_GGML_CUDA=ON / no flag for CPU
 cmake --build build -j
+```
 
+There are two Minecraft outputs; **`--world` is the one most users want** — it produces a
+world you just open in Minecraft, no commands or setup:
+
+```sh
+# Easiest end-user path: a full world save the user just opens
+./build/examples/cli/dm-cli depth \
+    --model models/depth-anything-small-f32.gguf \
+    --input photo.jpg \
+    --world scene_world/
+#   -> open the "scene_world" folder in Minecraft (Singleplayer > Open World)
+```
+
+```sh
+# Power-user path: a .nbt structure file (place with a Structure Block or /place)
 ./build/examples/cli/dm-cli depth \
     --model models/depth-anything-small-f32.gguf \
     --input photo.jpg \
     --minecraft scene.nbt
 ```
+
+### `--world <out_dir>` (full world save)
+
+Writes a complete vanilla **Java Edition** world directory:
+
+```
+scene_world/
+├── level.dat          # world metadata (seed, spawn, generator, DataVersion)
+├── level.dat_old      # backup copy
+├── session.lock
+└── region/
+    └── r.0.0.mca      # Anvil region file with the sculpture's chunks
+```
+
+Drop the folder into your Minecraft `saves/` directory (or *Singleplayer → Open World*
+and point at the folder). The sculpture is placed near the spawn point — walk forward and
+it's there. No mods, no Structure Block, no commands.
+
+The world is generated with a `minecraft:noise` overworld generator and a single
+`minecraft:plains` biome; the sculpture's chunks are written as `minecraft:full` so the
+game never regenerates terrain over them. Unexplored chunks around the sculpture generate
+normally when the player walks into them.
+
+### `--minecraft <out.nbt>` (structure file)
 
 Then load `scene.nbt` into a Minecraft world:
 

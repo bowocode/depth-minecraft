@@ -1,0 +1,445 @@
+#include "world_export.hpp"
+#include "voxelize.hpp"
+#include "nbt.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#ifdef _WIN32
+#include <direct.h>
+#include <sys/stat.h>
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
+
+namespace da {
+
+namespace {
+using nbt::Tag;
+
+bool make_dir(const std::string& p) {
+#ifdef _WIN32
+    return _mkdir(p.c_str()) == 0 || errno == EEXIST;
+#else
+    return ::mkdir(p.c_str(), 0755) == 0 || errno == EEXIST;
+#endif
+}
+bool path_exists(const std::string& p) {
+    struct stat st;
+    return ::stat(p.c_str(), &st) == 0;
+}
+bool make_dirs(const std::string& p) {
+    if (p.empty()) return false;
+    if (path_exists(p)) return true;
+    std::string cur;
+    for (size_t i = 0; i < p.size(); ++i) {
+        if (p[i] == '/' || p[i] == '\\') {
+            if (!cur.empty() && !path_exists(cur)) make_dir(cur);
+        }
+        cur += p[i];
+    }
+    return make_dir(p);
+}
+
+// ---- Block-state palette helpers (per section) ----------------------------
+// A section's block_states.palette is a list of {Name, Properties?}. Our blocks
+// are all plain (no Properties), so entries are just {Name:String}.
+
+// Emit one palette entry compound into `out` for the given block id.
+void emit_palette_entry(std::vector<uint8_t>& out, const char* name) {
+    nbt::put_name(out, Tag::STRING, "Name");
+    nbt::put_string(out, name);
+    nbt::put_u8(out, Tag::END);
+}
+
+// Pack 4096 palette indices into a long array using `bits` bits per index,
+// little-endian within each 64-bit long, no cross-element packing (each new
+// index starts at the low bit of the next long if it doesn't fully fit).
+// YZX block order: index = y*256 + z*16 + x  (y outer).
+void pack_indices(std::vector<uint8_t>& out, const std::vector<int>& idx4096, int bits) {
+    nbt::put_name(out, Tag::LONG_ARRAY, "data");
+    // number of longs = ceil(4096 * bits / 64), but with no-cross-element packing
+    // each index that doesn't fit starts fresh, so a long holds floor(64/bits)
+    // indices and we need ceil(4096 / floor(64/bits)) longs.
+    int per_long = 64 / bits;            // bits<=64, per_long>=1
+    int nlongs = (4096 + per_long - 1) / per_long;
+    nbt::put_i32(out, nlongs);           // array length (number of longs)
+    std::vector<uint64_t> longs(nlongs, 0);
+    int li = 0, bit = 0;
+    for (int v : idx4096) {
+        if (bit + bits > 64) { li++; bit = 0; }
+        uint64_t mask = (bits >= 64) ? ~0ull : ((1ull << bits) - 1);
+        longs[li] |= ((uint64_t)(v & mask)) << bit;
+        bit += bits;
+    }
+    for (uint64_t L : longs)
+        for (int i = 7; i >= 0; --i) out.push_back((uint8_t)((L >> (8 * i)) & 0xFF));
+}
+
+// Build one section compound: { Y:Byte, block_states:{palette,data} , biomes:{palette,data} }.
+// `cells` are the 4096 block-state indices in YZX order (y*256+z*16+x). Each
+// cell is a palette index into the global voxel palette (0 = air).
+void emit_section(std::vector<uint8_t>& out, int8_t sectionY,
+                  const std::vector<int>& cells) {
+    // Build a per-section palette (unique block ids present) + remap cells.
+    // Air (global index 0) is ALWAYS section palette index 0, matching the
+    // Minecraft convention tools rely on, regardless of encounter order.
+    std::unordered_map<int, int> remap;        // global voxel-palette idx -> section idx
+    std::vector<const char*> pal;              // section palette block ids
+    remap[0] = 0;
+    pal.push_back("minecraft:air");
+    auto add = [&](int gidx) -> int {
+        auto it = remap.find(gidx);
+        if (it != remap.end()) return it->second;
+        int sidx = (int)pal.size();
+        remap[gidx] = sidx;
+        pal.push_back(gidx == 0 ? "minecraft:air" : voxelize_block_name(gidx));
+        return sidx;
+    };
+    std::vector<int> idx4096(4096);
+    for (int i = 0; i < 4096; ++i) idx4096[i] = add(cells[i]);
+
+    // Section compound.
+    nbt::put_name(out, Tag::BYTE, "Y"); nbt::put_i8(out, sectionY);
+
+    // block_states
+    nbt::put_name(out, Tag::COMPOUND, "block_states");
+    nbt::put_name(out, Tag::LIST, "palette");
+    nbt::put_u8(out, Tag::COMPOUND);            // element type
+    nbt::put_i32(out, (int32_t)pal.size());
+    for (const char* nm : pal) emit_palette_entry(out, nm);
+    if (pal.size() > 1) {
+        int bits = 4;
+        while ((1 << bits) < (int)pal.size()) bits++;
+        pack_indices(out, idx4096, bits);
+    }
+    nbt::put_u8(out, Tag::END);                 // end block_states
+
+    // biomes: single biome (plains), so no data array needed.
+    nbt::put_name(out, Tag::COMPOUND, "biomes");
+    nbt::put_name(out, Tag::LIST, "palette");
+    nbt::put_u8(out, Tag::STRING);
+    nbt::put_i32(out, 1);
+    nbt::put_string(out, "minecraft:plains");
+    nbt::put_u8(out, Tag::END);                 // end biomes
+    nbt::put_u8(out, Tag::END);                 // end section
+}
+
+// Compute the WORLD_SURFACE heightmap (highest non-air block y per (x,z) column
+// within the chunk, over 0..383 world Y). Returns 256 packed entries as a long
+// array (9 bits each, little-endian, no cross-element packing).
+void emit_heightmaps(std::vector<uint8_t>& out, const std::vector<int>& heightSurface /*256, world Y or -1*/) {
+    nbt::put_name(out, Tag::COMPOUND, "Heightmaps");
+    nbt::put_name(out, Tag::LONG_ARRAY, "WORLD_SURFACE");
+    // 256 values * 9 bits; per_long = floor(64/9)=7; nlongs = ceil(256/7)=37.
+    int bits = 9, per_long = 64 / bits, nlongs = (256 + per_long - 1) / per_long;
+    nbt::put_i32(out, nlongs);
+    std::vector<uint64_t> longs(nlongs, 0);
+    int li = 0, bit = 0;
+    for (int h : heightSurface) {
+        if (bit + bits > 64) { li++; bit = 0; }
+        longs[li] |= ((uint64_t)(h & 0x1FF)) << bit;
+        bit += bits;
+    }
+    for (uint64_t L : longs)
+        for (int i = 7; i >= 0; --i) out.push_back((uint8_t)((L >> (8 * i)) & 0xFF));
+    nbt::put_u8(out, Tag::END); // end Heightmaps compound
+}
+
+// Serialize a chunk NBT to `out` (the raw, uncompressed NBT bytes).
+// sections: map from section Y index (e.g. -4..19) to 4096 cells (YZX).
+// cx, cz: absolute chunk coordinates.
+// The chunk spans world Y [-64..319] => section Y [-4..19] (24 sections). We
+// only emit sections that contain at least one non-air block; Minecraft treats
+// missing sections as air.
+void serialize_chunk(std::vector<uint8_t>& out, int cx, int cz,
+                     const std::unordered_map<int, std::vector<int>>& sections,
+                     const std::vector<int>& heightSurface, int data_version) {
+    nbt::put_u8(out, Tag::COMPOUND); nbt::put_string(out, "");   // root ""
+    nbt::put_name(out, Tag::INT, "DataVersion"); nbt::put_i32(out, data_version);
+    nbt::put_name(out, Tag::INT, "xPos"); nbt::put_i32(out, cx);
+    nbt::put_name(out, Tag::INT, "zPos"); nbt::put_i32(out, cz);
+    nbt::put_name(out, Tag::INT, "yPos"); nbt::put_i32(out, -4);  // lowest section
+    nbt::put_name(out, Tag::STRING, "Status"); nbt::put_string(out, "minecraft:full");
+    nbt::put_name(out, Tag::LONG, "LastUpdate"); nbt::put_i64(out, 0);
+    nbt::put_name(out, Tag::LONG, "InhabitedTime"); nbt::put_i64(out, 0);
+
+    // sections: list of section compounds.
+    nbt::put_name(out, Tag::LIST, "sections");
+    nbt::put_u8(out, Tag::COMPOUND);            // element type
+    nbt::put_i32(out, (int32_t)sections.size());
+    for (const auto& kv : sections) {
+        // Section Y must fit a byte; range -4..19.
+        emit_section(out, (int8_t)kv.first, kv.second);
+    }
+
+    emit_heightmaps(out, heightSurface);
+
+    // block_entities / block_ticks / fluid_ticks: empty lists (optional but
+    // some loaders expect them; Status=full usually omits). We omit them.
+
+    nbt::put_u8(out, Tag::END);                 // end root
+}
+
+// Write a region (.mca) file with the given chunks. chunks: map of (cx,cz)
+// (chunk coords within this region, 0..31 each) -> raw NBT bytes.
+bool write_region(const std::string& path,
+                  const std::map<std::pair<int,int>, std::vector<uint8_t>>& chunks) {
+    // Header: 1024 location entries + 1024 timestamp entries (8192 bytes total).
+    std::vector<uint8_t> file(8192, 0);
+    std::vector<uint32_t> timestamps(1024, 0);
+    // Append each chunk: [4-byte length][1-byte comp type=2 zlib][zlib NBT],
+    // padded to a multiple of 4096 (the padded bytes are NOT in the length).
+    for (const auto& kv : chunks) {
+        int cx = kv.first.first, cz = kv.first.second;
+        int idx = cx + 32 * cz;
+        std::vector<uint8_t> zlib;
+        nbt::zlib(kv.second, zlib);
+        size_t unpadded = 1 + zlib.size();               // comp-type byte + payload
+        // The on-disk record = 4-byte length + comp byte + zlib. Pad the whole
+        // record (length+data) to a multiple of 4096 so the next chunk starts on
+        // a sector boundary.
+        size_t record = 4 + unpadded;
+        size_t padded = ((record + 4095) / 4096) * 4096;
+        if (padded < 4096) padded = 4096;
+        size_t offset = file.size();
+        uint32_t len = (uint32_t)unpadded;
+        for (int i = 3; i >= 0; --i) file.push_back((uint8_t)((len >> (8 * i)) & 0xFF));
+        file.push_back(2);                                // zlib
+        file.insert(file.end(), zlib.begin(), zlib.end());
+        file.insert(file.end(), padded - record, 0);     // pad to sector
+        size_t sector_offset = offset / 4096;
+        size_t sector_count = padded / 4096;
+        uint32_t loc = ((uint32_t)sector_offset << 8) | (uint8_t)sector_count;
+        file[idx * 4 + 0] = (uint8_t)((loc >> 24) & 0xFF);
+        file[idx * 4 + 1] = (uint8_t)((loc >> 16) & 0xFF);
+        file[idx * 4 + 2] = (uint8_t)((loc >> 8) & 0xFF);
+        file[idx * 4 + 3] = (uint8_t)(loc & 0xFF);
+        timestamps[idx] = 1;                              // nonzero timestamp
+    }
+    for (int i = 0; i < 1024; ++i) {
+        uint32_t t = timestamps[i];
+        file[4096 + i*4 + 0] = (uint8_t)((t >> 24) & 0xFF);
+        file[4096 + i*4 + 1] = (uint8_t)((t >> 16) & 0xFF);
+        file[4096 + i*4 + 2] = (uint8_t)((t >> 8) & 0xFF);
+        file[4096 + i*4 + 3] = (uint8_t)(t & 0xFF);
+    }
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.write((const char*)file.data(), (std::streamsize)file.size());
+    return f.good();
+}
+
+// Serialize level.dat (gzip-wrapped NBT root = Compound("Data")).
+void serialize_level_dat(std::vector<uint8_t>& gz_out, const WorldOptions& opt,
+                         int spawnX, int spawnY, int spawnZ) {
+    std::vector<uint8_t> n;
+    nbt::put_u8(n, Tag::COMPOUND); nbt::put_string(n, "");       // root (Data is inside)
+
+    // Data compound.
+    nbt::put_name(n, Tag::COMPOUND, "Data");
+
+    nbt::put_name(n, Tag::INT, "DataVersion"); nbt::put_i32(n, opt.data_version);
+    nbt::put_name(n, Tag::STRING, "LevelName"); nbt::put_string(n, opt.level_name);
+    nbt::put_name(n, Tag::INT, "GameType"); nbt::put_i32(n, 1);   // creative
+    nbt::put_name(n, Tag::BYTE, "allowCommands"); nbt::put_i8(n, 1);
+    nbt::put_name(n, Tag::BYTE, "initialized"); nbt::put_i8(n, 1);
+    nbt::put_name(n, Tag::LONG, "LastPlayed"); nbt::put_i64(n, 0);
+    nbt::put_name(n, Tag::LONG, "Time"); nbt::put_i64(n, 0);
+    nbt::put_name(n, Tag::LONG, "DayTime"); nbt::put_i64(n, 0);
+    nbt::put_name(n, Tag::INT, "SpawnX"); nbt::put_i32(n, spawnX);
+    nbt::put_name(n, Tag::INT, "SpawnY"); nbt::put_i32(n, spawnY);
+    nbt::put_name(n, Tag::INT, "SpawnZ"); nbt::put_i32(n, spawnZ);
+    nbt::put_name(n, Tag::BYTE, "hardcore"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::BYTE, "DifficultyLocked"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::BYTE, "clearWeatherTime"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::INT, "rainTime"); nbt::put_i32(n, 0);
+    nbt::put_name(n, Tag::BYTE, "raining"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::INT, "thunderTime"); nbt::put_i32(n, 0);
+    nbt::put_name(n, Tag::BYTE, "thundering"); nbt::put_i8(n, 0);
+
+    // Version
+    nbt::put_name(n, Tag::COMPOUND, "Version");
+    nbt::put_name(n, Tag::INT, "Id"); nbt::put_i32(n, opt.data_version);
+    nbt::put_name(n, Tag::STRING, "Name"); nbt::put_string(n, "1.20.4");
+    nbt::put_name(n, Tag::BYTE, "Snapshot"); nbt::put_i8(n, 0);
+    nbt::put_u8(n, Tag::END);
+
+    // WorldGenSettings (1.16+): seed + dimensions -> overworld noise generator.
+    nbt::put_name(n, Tag::COMPOUND, "WorldGenSettings");
+    nbt::put_name(n, Tag::BYTE, "generate_features"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::LONG, "seed"); nbt::put_i64(n, opt.seed);
+    nbt::put_name(n, Tag::BYTE, "bonus_chest"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::COMPOUND, "dimensions");
+    // minecraft:overworld
+    nbt::put_name(n, Tag::COMPOUND, "minecraft:overworld");
+    nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:overworld");
+    nbt::put_name(n, Tag::COMPOUND, "generator");
+    nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:noise");
+    nbt::put_name(n, Tag::LONG, "seed"); nbt::put_i64(n, opt.seed);
+    nbt::put_name(n, Tag::COMPOUND, "settings");
+    nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:overworld");
+    nbt::put_name(n, Tag::BYTE, "bonus_chest"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::INT, "sea_level"); nbt::put_i32(n, 63);
+    nbt::put_name(n, Tag::BYTE, "disable_mob_generation"); nbt::put_i8(n, 0);
+    nbt::put_name(n, Tag::INT, "height"); nbt::put_i32(n, 384);
+    nbt::put_name(n, Tag::INT, "min_y"); nbt::put_i32(n, -64);
+    nbt::put_name(n, Tag::BYTE, "legacy_chance"); nbt::put_i8(n, 0);
+    nbt::put_u8(n, Tag::END); // settings
+    nbt::put_name(n, Tag::COMPOUND, "biome_source");
+    nbt::put_name(n, Tag::STRING, "type"); nbt::put_string(n, "minecraft:fixed");
+    nbt::put_name(n, Tag::LONG, "seed"); nbt::put_i64(n, opt.seed);
+    // biomes is a List[String] with the single biome id for a fixed source.
+    nbt::put_name(n, Tag::LIST, "biomes");
+    nbt::put_u8(n, Tag::STRING);                         // element type
+    nbt::put_i32(n, 1);                                  // one entry
+    nbt::put_string(n, "minecraft:plains");
+    nbt::put_u8(n, Tag::END); // end biome_source
+    nbt::put_u8(n, Tag::END); // end generator
+    nbt::put_u8(n, Tag::END); // end minecraft:overworld
+    nbt::put_u8(n, Tag::END); // end dimensions
+    nbt::put_u8(n, Tag::END); // end WorldGenSettings
+    nbt::put_u8(n, Tag::END); // end Data
+    nbt::put_u8(n, Tag::END); // end root
+
+    nbt::gzip(n, gz_out);
+}
+
+} // namespace
+
+bool write_world(const std::string& out_dir,
+                 const std::vector<float>& depth,
+                 const std::vector<float>& conf,
+                 const std::vector<std::array<float, 9>>& K,
+                 const std::vector<std::array<float, 16>>& ext,
+                 const std::vector<const uint8_t*>& images_u8,
+                 int H, int W, int N, const WorldOptions& opt) {
+    VoxelizeOptions vopt;
+    vopt.size = opt.size;
+    vopt.conf_thresh = opt.conf_thresh;
+    vopt.conf_thresh_percentile = opt.conf_thresh_percentile;
+    vopt.ensure_thresh_percentile = opt.ensure_thresh_percentile;
+    vopt.base_fill = opt.base_fill;
+    vopt.max_axis = opt.max_axis;
+    VoxelGrid g = voxelize(depth, conf, K, ext, images_u8, H, W, N, vopt);
+    if (g.nx == 0) return false;
+    const int nx = g.nx, ny = g.ny, nz = g.nz;
+
+    // Place the sculpture so its base (y=0 of the grid) sits at world Y=base_y,
+    // centered around the X/Z origin. Use a margin so all chunks fall in region
+    // (0,0) (chunk coords 0..31): world X,Z in [0, 512) => region 0.
+    int margin = 32;                                  // blocks of empty air around
+    int originX = margin;                             // world X of grid x=0
+    int originZ = margin;                              // world Z of grid z=0
+    int baseY = opt.base_y;
+
+    // Gather all occupied world cells into per-chunk, per-section buckets.
+    // worldX = originX + x, worldZ = originZ + z, worldY = baseY + y.
+    // chunk = floor(worldX/16), sectionY = floor(worldY/16).
+    // Within a section, cell index (YZX) = (worldY%16)*256 + (worldZ%16)*16 + (worldX%16).
+    std::map<std::pair<int,int>, std::unordered_map<int, std::vector<int>>> chunkSections;
+    for (int x = 0; x < nx; ++x)
+        for (int z = 0; z < nz; ++z)
+            for (int y = 0; y < ny; ++y) {
+                uint8_t s = g.grid[(size_t)x * ny * nz + (size_t)y * nz + z];
+                if (s == 0) continue;
+                int wx = originX + x, wz = originZ + z, wy = baseY + y;
+                int ccx = wx >> 4, ccz = wz >> 4;
+                int sy = wy >> 4;
+                int ry = wy & 15, rz = wz & 15, rx = wx & 15;
+                int cell = ry * 256 + rz * 16 + rx;
+                auto& sec = chunkSections[{ccx, ccz}][sy];
+                if (sec.empty()) sec.assign(4096, 0);   // air default
+                sec[cell] = (int)s;
+            }
+    if (chunkSections.empty()) return false;
+
+    // Build per-chunk heightmaps (WORLD_SURFACE: highest non-air world Y per
+    // (x,z) column within the chunk). -1 if the column is empty.
+    std::map<std::pair<int,int>, std::vector<uint8_t>> chunkNbt;
+    int maxChunkX = 0, maxChunkZ = 0;
+    for (auto& kv : chunkSections) {
+        int ccx = kv.first.first, ccz = kv.first.second;
+        maxChunkX = std::max(maxChunkX, ccx);
+        maxChunkZ = std::max(maxChunkZ, ccz);
+        std::vector<int> heightSurface(256, -1);
+        // For each (rx,rz) column, the highest non-air world Y across all sections.
+        for (auto& sec_kv : kv.second) {
+            int sy = sec_kv.first;
+            const auto& cells = sec_kv.second;
+            if (cells.empty()) continue;
+            int worldYBase = sy * 16;
+            for (int rx = 0; rx < 16; ++rx)
+                for (int rz = 0; rz < 16; ++rz) {
+                    int bestLocal = -1;
+                    for (int ry = 15; ry >= 0; --ry)
+                        if (cells[ry * 256 + rz * 16 + rx] != 0) { bestLocal = ry; break; }
+                    if (bestLocal >= 0) {
+                        int h = worldYBase + bestLocal;
+                        int col = rz * 16 + rx;
+                        if (h > heightSurface[col]) heightSurface[col] = h;
+                    }
+                }
+        }
+        // Minecraft WORLD_SURFACE heightmap stores the Y ABOVE the top block
+        // (i.e. first air Y), so add 1; clamp.
+        std::vector<int> hs(256);
+        for (int i = 0; i < 256; ++i) hs[i] = heightSurface[i] < 0 ? 0 : std::min(383, heightSurface[i] + 1);
+
+        std::vector<uint8_t> nbt;
+        serialize_chunk(nbt, ccx, ccz, kv.second, hs, opt.data_version);
+        chunkNbt[{ccx, ccz}] = std::move(nbt);
+    }
+
+    // All chunks fall in one region: region (0,0) => region/r.0.0.mca, chunk
+    // coords within region = (ccx, ccz) (since ccx,ccz >= 0 and < 32 here).
+    std::map<std::pair<int,int>, std::vector<uint8_t>> regionChunks;
+    for (auto& kv : chunkNbt) {
+        // chunk-in-region coords = chunk coords mod 32 (region 0,0 covers 0..31).
+        regionChunks[{kv.first.first & 31, kv.first.second & 31}] = std::move(kv.second);
+    }
+
+    // Write the world directory.
+    if (!make_dirs(out_dir)) return false;
+    std::string region_dir = out_dir + "/region";
+    if (!make_dirs(region_dir)) return false;
+    if (!write_region(region_dir + "/r.0.0.mca", regionChunks)) return false;
+
+    // level.dat
+    int spawnX = originX + nx / 2;
+    int spawnZ = originZ + nz / 2 + nz / 2 + 4;   // in front of the sculpture (positive Z)
+    int spawnY = baseY + ny + 2;
+    std::vector<uint8_t> levelGz;
+    serialize_level_dat(levelGz, opt, spawnX, spawnY, spawnZ);
+    {
+        std::ofstream f(out_dir + "/level.dat", std::ios::binary);
+        if (!f) return false;
+        f.write((const char*)levelGz.data(), (std::streamsize)levelGz.size());
+        if (!f.good()) return false;
+    }
+    // level.dat_old (copy)
+    {
+        std::ofstream f(out_dir + "/level.dat_old", std::ios::binary);
+        f.write((const char*)levelGz.data(), (std::streamsize)levelGz.size());
+    }
+    // session.lock (8-byte: 0 + 4-byte type 0 + ...). Minecraft writes a fixed
+    // 8-byte file: 4 bytes (0) + 4 bytes timestamp-ish. The simplest valid one
+    // is 8 zero bytes; MC rewrites it on open.
+    {
+        std::ofstream f(out_dir + "/session.lock", std::ios::binary);
+        uint8_t zero[8] = {0,0,0,0,0,0,0,0};
+        f.write((const char*)zero, 8);
+    }
+    return true;
+}
+
+} // namespace da

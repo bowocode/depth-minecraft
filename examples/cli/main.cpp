@@ -7,6 +7,7 @@
 #include "preprocess.hpp"
 #include "glb_export.hpp"
 #include "minecraft_export.hpp"
+#include "world_export.hpp"
 #include "colmap_export.hpp"
 #include <cstdio>
 #include <algorithm>
@@ -140,6 +141,11 @@ static int cmd_depth_export(const da::cli::Parsed& p, da::Engine& eng){
             std::fprintf(stderr, "error: write_minecraft failed\n"); return 1; }
         std::printf("wrote Minecraft structure %s\n", p.output_minecraft.c_str());
     }
+    if (!p.output_world.empty()){
+        if (!da::write_world(p.output_world, depth, conf, K, E, imgs_u8, H, W, 1, da::WorldOptions{})){
+            std::fprintf(stderr, "error: write_world failed\n"); return 1; }
+        std::printf("wrote Minecraft world %s\n", p.output_world.c_str());
+    }
     if (!p.output_colmap.empty()){
         std::vector<std::string> names { basename_of(p.input) };
         std::vector<std::pair<int,int>> orig_wh { { img.w, img.h } };
@@ -156,8 +162,8 @@ static int cmd_depth(const da::cli::Parsed& p){
     if (p.repeat > 0 && p.inputs.size() <= 1) return cmd_depth_bench(p);
     auto eng = da::Engine::load(p.model, p.n_threads);
     if (!eng){ std::fprintf(stderr, "error: load failed\n"); return 1; }
-    if (!p.output_glb.empty() || !p.output_colmap.empty() || !p.output_minecraft.empty()){
-        if (p.inputs.size() > 1){ std::fprintf(stderr, "error: --glb/--colmap/--minecraft support a single --input only\n"); return 1; }
+    if (!p.output_glb.empty() || !p.output_colmap.empty() || !p.output_minecraft.empty() || !p.output_world.empty()){
+        if (p.inputs.size() > 1){ std::fprintf(stderr, "error: --glb/--colmap/--minecraft/--world support a single --input only\n"); return 1; }
         return cmd_depth_export(p, *eng);
     }
     if (p.inputs.size() > 1) return cmd_depth_multi(p, *eng);

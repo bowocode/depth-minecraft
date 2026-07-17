@@ -8,7 +8,7 @@ void print_help(){
         "  dm-cli info  --model <gguf>\n"
         "  dm-cli depth --model <gguf> --input <img> [--pfm <out.pfm>] [--png <out.png>] [--pose <out.json>] [--ray-pose] [--sky <out.pfm>] [--no-invert] [--legacy-resize] [--threads N] [--repeat N]\n"
         "      (--ray-pose: solve pose from the aux ray field; requires a --with-aux GGUF)\n"
-        "  dm-cli depth --model <gguf> --input <img> [--glb <out.glb>] [--colmap <out_dir>] [--colmap-txt <out_dir>] [--minecraft <out.nbt>]   (single-image 3D export / Minecraft voxel build)\n"
+        "  dm-cli depth --model <gguf> --input <img> [--glb <out.glb>] [--colmap <out_dir>] [--colmap-txt <out_dir>] [--minecraft <out.nbt>] [--world <out_dir>]   (single-image 3D export / Minecraft voxel build)\n"
         "  dm-cli depth --model <anyview.gguf> --metric-model <metric.gguf> --input <img> [--pfm <out.pfm>]   (nested metric-scale depth)\n"
         "  dm-cli depth --model <gguf> --input a.png --input b.png [--out-prefix out] [--no-invert]   (multi-view)\n"
         "  dm-cli reconstruct --model <giant.gguf> --input <img> --ply <out.ply> [--pose <out.json>]\n"
@@ -42,6 +42,7 @@ Parsed parse(int argc, char** argv){
             else if (a == "--out-prefix" && i+1<argc){ r.out_prefix = argv[++i]; }
             else if (a == "--glb" && i+1<argc){ r.output_glb = argv[++i]; }
             else if (a == "--minecraft" && i+1<argc){ r.output_minecraft = argv[++i]; }
+            else if (a == "--world" && i+1<argc){ r.output_world = argv[++i]; }
             else if (a == "--colmap" && i+1<argc){ r.output_colmap = argv[++i]; r.colmap_binary = true; }
             else if (a == "--colmap-txt" && i+1<argc){ r.output_colmap = argv[++i]; r.colmap_binary = false; }
             else if (a == "--no-invert"){ r.invert = false; }

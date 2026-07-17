@@ -8,17 +8,23 @@
 Turns a single photo into a Minecraft build:
 
 ```
-photo.jpg ──▶ depth + camera pose ──▶ 3D point cloud ──▶ voxel grid ──▶ colored blocks ──▶ scene.nbt
+photo.jpg ──▶ depth + camera pose ──▶ 3D point cloud ──▶ voxel grid ──▶ colored blocks ──▶ world / .nbt
 ```
 
 ```sh
 cmake -B build -DDA_BUILD_CLI=ON -DDA_GGML_METAL=ON && cmake --build build -j
+
+# Easiest path: a world you just open in Minecraft (no commands, no mods)
+./build/examples/cli/dm-cli depth --model models/depth-anything-base-f32.gguf \
+    --input photo.jpg --world scene_world/
+#   open the "scene_world" folder in Minecraft (Singleplayer > Open World)
+
+# Or a .nbt structure file (place with a Structure Block / /place)
 ./build/examples/cli/dm-cli depth --model models/depth-anything-base-f32.gguf \
     --input photo.jpg --minecraft scene.nbt
-# paste scene.nbt into a world with a structure block
 ```
 
-How the voxel pipeline works (back-projection → voxel grid → color-matched vanilla blocks → NBT) is documented in [`docs/MINECRAFT.md`](docs/MINECRAFT.md).
+How the voxel pipeline works (back-projection → voxel grid → color-matched vanilla blocks → NBT / world save) is documented in [`docs/MINECRAFT.md`](docs/MINECRAFT.md).
 
 ---
 

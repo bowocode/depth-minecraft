@@ -61,6 +61,8 @@ set(DA_SOURCES
     src/reconstruct.cpp
     src/glb_export.cpp
     src/minecraft_export.cpp
+    src/world_export.cpp
+    src/voxelize.cpp
     src/colmap_export.cpp
     src/cam_pose.cpp
     src/linalg.cpp
